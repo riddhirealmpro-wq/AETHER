@@ -1,0 +1,88 @@
+package app.aether.ui.lyrics
+
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import kotlin.math.PI
+import kotlin.math.max
+import kotlin.math.sin
+
+/** One sung word: where it sits in the line's text, and when it's sung (in milliseconds). */
+data class WordSpan(val start: Int, val end: Int, val startMs: Long, val endMs: Long)
+
+/**
+ * Text where each word blooms as it's sung. Only the focused line runs a frame loop,
+ * so the other lines cost nothing per frame.
+ */
+@Composable
+fun GlowingWordsText(
+    text: String,
+    words: List<WordSpan>,
+    clockMs: () -> Long,
+    active: Boolean,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    glow: Color = Color.White,
+) {
+    var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    var nowMs by remember(text) { mutableLongStateOf(clockMs()) }
+
+    LaunchedEffect(active, words) {
+        if (!active) {
+            nowMs = clockMs()
+            return@LaunchedEffect
+        }
+        while (true) {
+            withFrameNanos { nowMs = clockMs() }
+        }
+    }
+
+    BasicText(
+        text = text,
+        style = style,
+        modifier = modifier.drawBehind {
+            val lay = layout ?: return@drawBehind
+            val t = nowMs
+            for (w in words) {
+                val p = ((t - w.startMs).toFloat() / max(1L, w.endMs - w.startMs)).coerceIn(0f, 1f)
+                if (p <= 0f) continue
+                val alpha = 0.6f * sin(p * PI.toFloat() * 0.5f + 0.2f).coerceIn(0f, 1f)
+                val bounds = lay.getPathForRange(w.start, w.end).getBounds()
+                if (bounds.isEmpty) continue
+                val r = max(bounds.width, bounds.height) * 0.8f
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(glow.copy(alpha = alpha), Color.Transparent),
+                        center = bounds.center,
+                        radius = r,
+                        tileMode = TileMode.Clamp,
+                    )
+                )
+            }
+        },
+        onTextLayout = { layout = it },
+    )
+}
+
+/** Splits a line into words and gives each an equal share of the time from startMs to endMs. */
+fun evenWordSpans(text: String, startMs: Long, endMs: Long): List<WordSpan> {
+    val words = Regex("\\S+").findAll(text).toList()
+    if (words.isEmpty()) return emptyList()
+    val step = (endMs - startMs).coerceAtLeast(1L) / words.size
+    return words.mapIndexed { i, m ->
+        WordSpan(m.range.first, m.range.last + 1, startMs + step * i, startMs + step * (i + 1))
+    }
+}
